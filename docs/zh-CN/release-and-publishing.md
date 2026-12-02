@@ -4,7 +4,7 @@
 
 ## 版本与标签契约
 
-发布版本是 `package.json` 的 `version` 字段，`package-lock.json` 中也必须有相同的解析版本。发布标签必须严格是 `v<version>`，例如版本 `0.1.1` 对应 `v0.1.1`。
+发布版本是 `package.json` 的 `version` 字段，`package-lock.json` 中也必须有相同的解析版本。发布标签必须严格是 `v<version>`，例如版本 `0.1.2` 对应 `v0.1.2`。
 
 `npm run release:check` 读取 `GITHUB_REF`，只有它等于 `refs/tags/v<package.json version>` 才会通过。发布前执行这一检查，可以阻止使用与已检出清单不同版本的标签发布。
 
@@ -16,8 +16,8 @@ npm install --package-lock-only
 npm run check
 npm run pack:check
 git add package.json package-lock.json
-git commit -m "release: v0.1.1"
-git tag v0.1.1
+git commit -m "release: v0.1.2"
+git tag -a v0.1.2 -m "Release v0.1.2"
 git push origin main --follow-tags
 ```
 
@@ -33,7 +33,7 @@ npm run check
 npm run pack:check
 ```
 
-`npm ci` 证明锁文件和 package manifest 可以在干净 checkout 中安装。`npm run check` 编译 TypeScript 并运行 Node 测试套件。`npm run pack:check` 执行 `npm pack --dry-run`，检查包元数据并强制执行发布白名单。
+`npm ci` 按锁文件安装依赖。`npm run check` 编译 TypeScript 并运行 Node 测试。`npm run pack:check` 生成安装包，校验元数据与文件白名单，在临时项目中离线安装，并编译、运行不依赖全局 Node 类型的严格 TypeScript 用例。
 
 ## npm Trusted Publishing
 
@@ -94,7 +94,7 @@ npm 始终会包含 `package.json`。`scripts/check-package.mjs` 会校验预期
 
 1. 确认 `package.json` 和 `package-lock.json` 使用目标版本。
 2. 在干净 checkout 中执行 `npm ci`，然后运行 `npm run check` 和 `npm run pack:check`。
-3. 检查 dry-run 归档，确认两个 README 使用 `zh-CN` 文件名。
+3. 检查安装包内容，确认两个 README 使用 `zh-CN` 文件名。
 4. 确认 npm Trusted Publisher 指向当前仓库和 `publish.yml`。
 5. 确认仓库允许 GitHub Packages 工作流写入 package。
 6. 推送 `v<version>` 并检查两个 Actions 工作流。

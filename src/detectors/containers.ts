@@ -3,11 +3,13 @@ import {
   ZIP_CENTRAL_FILE_SIGNATURE,
   ZIP_END_SIGNATURE,
 } from '../constants.js';
-import type { ByteSource } from '../source/byte-source.js';
-import type { ContainerInfo, DetectionDiagnostic } from '../types.js';
-import { makeCandidate, type Candidate, type DetectionContext } from './detector.js';
+import type { Inspection } from '../source/byte-source.js';
+import type { ContainerInfo } from '../types.js';
+import { makeCandidate, type Candidate } from './detector.js';
+import { readRootStreamNames } from './ole.js';
 
 interface ZipDirectory {
+  count: number;
   offset: number;
   size: number;
 }
@@ -15,14 +17,13 @@ interface ZipDirectory {
 interface ZipEntry {
   name: string;
   compressionMethod: number;
+  encrypted: boolean;
   compressedSize: number;
   uncompressedSize: number;
   localHeaderOffset: number;
 }
 
-function findEndOfCentralDirectory(source: ByteSource): ZipDirectory | null {
-  const tailOffset = Math.max(0, source.size - 128 * 1024);
-  const tail = source.read(tailOffset, source.size - tailOffset);
+function findEndOfCentralDirectory(tail: Buffer, fileSize: number): ZipDirectory | null {
   if (tail.length < 22) return null;
 
   const searchStart = Math.max(0, tail.length - (22 + 0xffff));
@@ -34,17 +35,18 @@ function findEndOfCentralDirectory(source: ByteSource): ZipDirectory | null {
     const entries = tail.readUInt16LE(index + 10);
     const size = tail.readUInt32LE(index + 12);
     const offset = tail.readUInt32LE(index + 16);
-    if (disk !== 0 || directoryDisk !== 0 || entriesOnDisk !== entries) return null;
-    if (size > MAX_ZIP_DIRECTORY_BYTES || offset + size > source.size) return null;
-    return { offset, size };
+    if (index + 22 + tail.readUInt16LE(index + 20) !== tail.length) continue;
+    if (disk !== 0 || directoryDisk !== 0 || entriesOnDisk !== entries) continue;
+    if (size > MAX_ZIP_DIRECTORY_BYTES || offset + size !== fileSize - tail.length + index) continue;
+    return { offset, size, count: entries };
   }
   return null;
 }
 
-function readZipEntries(directory: Buffer): ZipEntry[] | null {
+function readZipEntries(directory: Buffer, expected: number): ZipEntry[] | null {
   const entries: ZipEntry[] = [];
   let offset = 0;
-  while (offset + 46 <= directory.length) {
+  while (entries.length < expected && offset + 46 <= directory.length) {
     if (directory.readUInt32LE(offset) !== ZIP_CENTRAL_FILE_SIGNATURE) break;
     const compressionMethod = directory.readUInt16LE(offset + 10);
     const compressedSize = directory.readUInt32LE(offset + 20);
@@ -58,35 +60,42 @@ function readZipEntries(directory: Buffer): ZipEntry[] | null {
     entries.push({
       name: nameBytes.toString('utf8'),
       compressionMethod,
+      encrypted: (directory.readUInt16LE(offset + 8) & 1) !== 0,
       compressedSize,
       uncompressedSize,
       localHeaderOffset: directory.readUInt32LE(offset + 42),
     });
     offset = end;
   }
-  return entries.length === 0 || offset === directory.length || directory.readUInt32LE(offset) !== ZIP_CENTRAL_FILE_SIGNATURE
-    ? entries
-    : null;
+  if (entries.length !== expected) return null;
+  if (offset === directory.length) return entries;
+  // An optional central-directory digital signature follows the last entry.
+  if (directory.length - offset >= 6 && directory.readUInt32LE(offset) === 0x05054b50 &&
+      offset + 6 + directory.readUInt16LE(offset + 4) === directory.length) return entries;
+  return null;
 }
 
-function readStoredZipEntry(source: ByteSource, entry: ZipEntry): Buffer | null {
-  if (entry.compressionMethod !== 0 || entry.compressedSize !== entry.uncompressedSize || entry.uncompressedSize > 4096) return null;
-  const localHeader = source.read(entry.localHeaderOffset, 30);
+function* readStoredMimetype(entry: ZipEntry, directoryOffset: number): Inspection<string | null> {
+  if (entry.encrypted || entry.compressionMethod !== 0 || entry.compressedSize !== entry.uncompressedSize || entry.uncompressedSize > 4096) return null;
+  const localHeader = (yield { offset: entry.localHeaderOffset, length: 30 });
   if (localHeader.length < 30 || localHeader.readUInt32LE(0) !== 0x04034b50) return null;
   const nameLength = localHeader.readUInt16LE(26);
   const extraLength = localHeader.readUInt16LE(28);
   const dataOffset = entry.localHeaderOffset + 30 + nameLength + extraLength;
-  const data = source.read(dataOffset, entry.compressedSize);
-  return data.length === entry.compressedSize ? data : null;
+  if (nameLength !== 8 || localHeader.readUInt16LE(8) !== 0 || (localHeader.readUInt16LE(6) & 1) ||
+      dataOffset + entry.compressedSize > directoryOffset) return null;
+  const name = yield { offset: entry.localHeaderOffset + 30, length: nameLength };
+  if (name.toString() !== 'mimetype') return null;
+  const data = yield { offset: dataOffset, length: entry.compressedSize };
+  return data.length === entry.compressedSize ? data.toString('utf8') : null;
 }
 
-function zipRefinement(source: ByteSource, entries: readonly ZipEntry[]): { type: Candidate['type']; ruleId: string; detail: string } | null {
-  const normalizedEntries = entries.map(entry => ({ ...entry, name: entry.name.replace(/\\/g, '/') }));
-  const normalized = normalizedEntries.map(entry => entry.name);
+function zipRefinement(entries: readonly ZipEntry[], mimetype: string | null): { type: Candidate['type']; ruleId: string; detail: string } | null {
+  const normalized = entries.map(entry => entry.name.replaceAll('\\', '/'));
   const set = new Set(normalized);
-  const mimetypeEntry = normalizedEntries.find(entry => entry.name === 'mimetype');
-  const mimetype = mimetypeEntry ? readStoredZipEntry(source, mimetypeEntry)?.toString('utf8').trim() : null;
-  if (set.has('AndroidManifest.xml') || set.has('classes.dex')) return { type: 'apk', ruleId: 'zip-apk-entries', detail: 'ZIP entries identify an Android package' };
+  if (set.has('AndroidManifest.xml') && (set.has('classes.dex') || set.has('resources.arsc'))) {
+    return { type: 'apk', ruleId: 'zip-apk-entries', detail: 'Android manifest with compiled application resources or DEX code' };
+  }
   if (set.has('[Content_Types].xml') && normalized.some(name => name === 'word/document.xml' || name.startsWith('word/'))) {
     return { type: 'docx', ruleId: 'zip-docx-entries', detail: 'ZIP entries identify an Office Open XML Word document' };
   }
@@ -96,7 +105,7 @@ function zipRefinement(source: ByteSource, entries: readonly ZipEntry[]): { type
   if (set.has('[Content_Types].xml') && normalized.some(name => name === 'ppt/presentation.xml' || name.startsWith('ppt/'))) {
     return { type: 'pptx', ruleId: 'zip-pptx-entries', detail: 'ZIP entries identify an Office Open XML presentation' };
   }
-  if (set.has('mimetype') && normalized.some(name => name.startsWith('META-INF/')) && normalized.some(name => name.startsWith('OEBPS/') || name.startsWith('OPS/'))) {
+  if (mimetype === 'application/epub+zip' && set.has('META-INF/container.xml')) {
     return { type: 'epub', ruleId: 'zip-epub-entries', detail: 'ZIP entries identify an EPUB book' };
   }
   if (set.has('META-INF/MANIFEST.MF') && normalized.some(name => name.endsWith('.class'))) {
@@ -120,35 +129,35 @@ function zipRefinement(source: ByteSource, entries: readonly ZipEntry[]): { type
   return null;
 }
 
-function zipContainer(source: ByteSource, base: Candidate): Candidate {
-  const directory = findEndOfCentralDirectory(source);
-  if (!directory) {
-    const diagnostic: DetectionDiagnostic = {
-      code: 'container-refinement-skipped',
-      message: 'ZIP central directory was not available or is outside the safe inspection limit.',
-    };
-    return {
-      ...base,
-      container: { kind: 'zip', refinedType: null, complete: false, entryCount: null },
-      diagnostics: [...(base.diagnostics ?? []), diagnostic],
-    };
-  }
+function incomplete(base: Candidate, kind: ContainerInfo['kind'], message: string, entryCount: number | null = null): Candidate {
+  return {
+    ...base,
+    container: { kind, complete: false, refinedType: null, entryCount },
+    diagnostics: [{ code: 'container-refinement-skipped', message }],
+  };
+}
 
-  const directoryData = source.read(directory.offset, directory.size);
-  const entries = readZipEntries(directoryData);
-  if (!entries) {
-    const diagnostic: DetectionDiagnostic = {
-      code: 'container-refinement-skipped',
-      message: 'ZIP central directory is truncated or malformed.',
-    };
-    return {
-      ...base,
-      container: { kind: 'zip', refinedType: null, complete: false, entryCount: null },
-      diagnostics: [...(base.diagnostics ?? []), diagnostic],
-    };
+function* zipContainer(size: number, tailBytes: number, base: Candidate): Inspection<Candidate> {
+  const length = Math.min(size, tailBytes, 22 + 0xffff);
+  const endLength = Math.min(length, 22);
+  const end = yield { offset: size - endLength, length: endLength };
+  let directory = findEndOfCentralDirectory(end, size);
+  if (!directory && length > endLength) {
+    const tail = yield { offset: size - length, length, partial: 'suffix' };
+    directory = findEndOfCentralDirectory(tail, size);
   }
+  if (!directory) return incomplete(base, 'zip', 'ZIP end record is unavailable or unsupported.');
 
-  const refined = zipRefinement(source, entries);
+  const bytes = yield { offset: directory.offset, length: directory.size };
+  const entries = bytes.length === directory.size ? readZipEntries(bytes, directory.count) : null;
+  if (!entries) return incomplete(base, 'zip', 'ZIP central directory is unavailable, truncated or inconsistent.');
+
+  const mimeEntry = entries.find(entry => entry.name === 'mimetype');
+  const mimetype = mimeEntry ? yield* readStoredMimetype(mimeEntry, directory.offset) : null;
+  const refined = zipRefinement(entries, mimetype);
+  if (!refined && mimeEntry && mimetype === null) {
+    return incomplete(base, 'zip', 'The package mimetype entry could not be inspected.', entries.length);
+  }
   if (!refined) {
     return {
       ...base,
@@ -168,42 +177,26 @@ function zipContainer(source: ByteSource, base: Candidate): Candidate {
   return { ...refinedCandidate, signals: [base.signal, refinedCandidate.signal] };
 }
 
-function findAsciiOrUtf16(data: Buffer, text: string): boolean {
-  const ascii = Buffer.from(text, 'ascii');
-  if (data.includes(ascii)) return true;
-  const utf16 = Buffer.from(`${text}\0`, 'utf16le');
-  return data.includes(utf16);
-}
-
-function oleRefinement(source: ByteSource, base: Candidate): Candidate {
-  const data = source.size <= 16 * 1024 * 1024 ? source.read(0, source.size) : Buffer.alloc(0);
-  if (data.length !== source.size) {
-    return {
-      ...base,
-      container: { kind: 'ole', refinedType: null, complete: false, entryCount: null },
-      diagnostics: [...(base.diagnostics ?? []), {
-        code: 'container-refinement-skipped',
-        message: 'OLE directory refinement requires the complete container and was skipped for the bounded file source.',
-      }],
-    };
-  }
+function* oleRefinement(size: number, base: Candidate): Inspection<Candidate> {
+  const names = yield* readRootStreamNames(size);
+  if (!names) return incomplete(base, 'ole', 'The compound file directory is incomplete, unavailable or outside inspection limits.');
 
   let refined: Candidate['type'] | null = null;
   let ruleId = '';
   let detail = '';
-  if (findAsciiOrUtf16(data, '__properties_version1.0')) {
+  if (names.has('__properties_version1.0')) {
     refined = 'msg';
     ruleId = 'ole-msg-properties';
     detail = 'OLE streams identify an Outlook MSG property store';
-  } else if (findAsciiOrUtf16(data, 'WordDocument')) {
+  } else if (names.has('worddocument')) {
     refined = 'doc';
     ruleId = 'ole-word-document';
     detail = 'OLE streams identify a Word document';
-  } else if (findAsciiOrUtf16(data, 'Workbook') || findAsciiOrUtf16(data, 'Book')) {
+  } else if (names.has('workbook') || names.has('book')) {
     refined = 'xls';
     ruleId = 'ole-excel-workbook';
     detail = 'OLE streams identify an Excel workbook';
-  } else if (findAsciiOrUtf16(data, 'PowerPoint Document')) {
+  } else if (names.has('powerpoint document')) {
     refined = 'ppt';
     ruleId = 'ole-powerpoint-document';
     detail = 'OLE streams identify a PowerPoint presentation';
@@ -221,9 +214,9 @@ function oleRefinement(source: ByteSource, base: Candidate): Candidate {
   return { ...refinedCandidate, signals: [base.signal, refinedCandidate.signal] };
 }
 
-export function refineContainer(context: DetectionContext, base: Candidate): Candidate {
-  if (base.type === 'zip') return zipContainer(context.source, base);
-  if (base.type === 'ole') return oleRefinement(context.source, base);
+export function* refineContainer(size: number, tailBytes: number, base: Candidate): Inspection<Candidate> {
+  if (base.type === 'zip') return yield* zipContainer(size, tailBytes, base);
+  if (base.type === 'ole') return yield* oleRefinement(size, base);
   if (base.type === 'riff') {
     return {
       ...base,

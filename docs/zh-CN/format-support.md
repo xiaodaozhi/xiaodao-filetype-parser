@@ -20,7 +20,7 @@ interface FormatDefinition {
 
 这份定义是 `DetectionResult` 和扩展名查询表的单一元数据来源。二进制格式使用 `encoding: 'binary'` 和 `isText: false`；文本格式声明默认编码并设置 `isText: true`。
 
-`EXTENSION_TO_TYPE` 在模块加载时由格式定义派生。扩展名不带前导点并统一使用小写。`getFormatByExtension` 会去除首尾空白、去掉一个前导点并转为小写，然后返回对应的类型和定义。扩展名为空或未知时返回 `null`。
+`EXTENSION_TO_TYPE` 在模块加载时由格式定义派生。扩展名不带前导点并统一使用小写。`getFormatByExtension` 会去除首尾空白、去掉一个前导点并转为小写，然后返回对应的类型和定义。扩展名为空或未知时返回 `null`。每次查询会返回独立的格式定义对象，其中的扩展名数组已冻结，只供读取。
 
 ```ts
 getFormatByExtension('.DOCX')?.type; // 'docx'

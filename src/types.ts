@@ -179,9 +179,9 @@ export interface DetectOptions {
 export interface DetectFileOptions extends DetectOptions {
   /** Maximum number of bytes read from a file. Defaults to 2 MiB. */
   maxReadBytes?: number;
-  /** Initial file window. Defaults to 64 KiB. */
+  /** Maximum head sample. Defaults to 64 KiB. */
   headBytes?: number;
-  /** Final file window. Defaults to 128 KiB. */
+  /** Maximum ZIP end-record search window. Defaults to 128 KiB. */
   tailBytes?: number;
 }
 

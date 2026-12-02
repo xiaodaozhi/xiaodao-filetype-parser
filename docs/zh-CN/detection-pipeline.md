@@ -6,7 +6,7 @@
 
 `detect(buffer, options)` 是内存路径。传入的 `Buffer` 或 `Uint8Array` 会规范化为 `BufferSource`，因此整个输入都可供检测器使用，`bytesExamined` 等于输入长度。
 
-`detectFile(filePath, options)` 是有界文件路径。它打开普通文件，记录文件大小，读取配置的窗口，关闭文件句柄，然后让同一套检测流程面对脱离句柄的 `RangeSource` 运行。
+`detectFile(filePath, options)` 打开普通文件，通过有预算的区间缓存运行检测流程，并在返回前关闭文件句柄。
 
 选项按以下顺序合并：
 
@@ -18,8 +18,8 @@
 
 | 选项 | 默认值 | 作用 |
 | --- | ---: | --- |
-| `headBytes` | 64 KiB | 从偏移 0 开始读取的头部范围。 |
-| `tailBytes` | 128 KiB | 用于读取文件尾和发现 ZIP 目录的尾部范围。 |
+| `headBytes` | 64 KiB | 头部采样上限。常见签名最多只需首次读取的 512 字节。 |
+| `tailBytes` | 128 KiB | ZIP 结束记录及归档注释的搜索窗口上限。固定位置的尾部签名使用定位读取。 |
 | `maxReadBytes` | 2 MiB | 文件最多载入的总字节数。 |
 | 文本探测上限 | 64 KiB | 文本规则最多检查的头部范围。 |
 | ZIP 目录上限 | 2 MiB | 最多检查的中央目录字节数。 |
@@ -28,9 +28,9 @@
 
 ## 准备文件 source
 
-文件 source 先读取头部和尾部范围，然后在尾部搜索 ZIP end-of-central-directory 记录。如果记录指向文件内且预算允许的目录，就把该目录作为第三个范围读取。识别开始前文件句柄已经关闭。
+文件首先读取最多 512 字节。对于 ZIP，解析器检查最后 22 字节，必要时扩大尾窗以覆盖归档注释，再请求中央目录和包内存储的 MIME 标识。
 
-`RangeSource` 不会自动填补范围之间的空洞。只有请求范围被准备好的数据完整覆盖时，读取才会成功。这样可以明确检测器依赖哪些数据：如果它需要窗口之外的字节，结果会降低具体程度，或写入诊断。
+`RangeSource` 只读取缓存中缺少的区间。剩余预算不足时，头尾采样窗口可以缩短；目录等结构化元数据需要完整读取才能作为识别依据。
 
 `bytesExamined` 是所有已覆盖范围的并集大小。头部、尾部和目录范围重叠时只计算一次。它描述可供检查的覆盖量，不代表系统调用次数，也不代表检测器内部复制的字节数。
 
@@ -61,11 +61,11 @@ flowchart TD
 
 容器细化只读取元数据：
 
-- ZIP 中央目录的条目名可识别 DOCX、XLSX、PPTX、EPUB、JAR、APK、IPA、VSIX 和 OpenDocument 包。OpenDocument 的小型已存储 `mimetype` 条目还可以给出具体子类型。
-- OLE 数据会查找 `WordDocument`、`Workbook`、`PowerPoint Document` 和 MSG 使用的 Outlook 属性流等已知流名称。当前 OLE 细化要求完整 source；有界 source 不完整时会跳过。
+- ZIP 中央目录的条目名可识别 DOCX、XLSX、PPTX、EPUB、JAR、APK、IPA、VSIX 和 OpenDocument 包。EPUB 需要已存储的 MIME 标识和容器描述文件；OpenDocument 依据 MIME 标识区分子类型。
+- OLE 细化沿 FAT 和目录链读取根存储的直接子流，按流名精确区分文档类型。嵌入文档和正文里的同名字符串不会触发匹配。
 - RIFF 子类型可区分 WAVE、AVI 和 WEBP。未识别的 RIFF 子类型保留为通用 `riff`。
 
-流程不会解压归档成员。ZIP 细化最多读取一个小型已存储条目来获取 OpenDocument 的 `mimetype`，且该值最多读取 4096 字节。
+ZIP 细化可以读取以存储方式写入的 EPUB 或 OpenDocument MIME 标识，大小上限为 4096 字节。
 
 ## 诊断与部分数据
 
@@ -75,7 +75,7 @@ flowchart TD
 | --- | --- |
 | `empty-input` | 输入长度为零。 |
 | `read-budget-exceeded` | 文件读取预算阻止了一个或多个范围载入。 |
-| `insufficient-data` | 已有窗口不足以识别非空文件。 |
+| `insufficient-data` | 采样不足以识别文件，或只采到了疑似 JSON 文档的前缀。 |
 | `container-refinement-skipped` | 容器元数据不可用、不完整、格式错误或超出安全上限。 |
 
 公开诊断联合类型还为 `truncated-signature`（签名规则发现结构不完整）和 `ambiguous-result`（规则无法区分兼容解释）保留了代码。当前内置规则遇到这些情况时通常返回空 candidate 或降低置信度。

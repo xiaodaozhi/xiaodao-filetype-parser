@@ -1,136 +1,108 @@
-import fs from 'node:fs/promises';
-import type { FileHandle } from 'node:fs/promises';
-import {
-  DEFAULT_HEAD_BYTES,
-  DEFAULT_MAX_READ_BYTES,
-  DEFAULT_TAIL_BYTES,
-  MAX_ZIP_DIRECTORY_BYTES,
-  ZIP_END_SIGNATURE,
-} from '../constants.js';
+import fs, { type FileHandle } from 'node:fs/promises';
 import { FileTypeError } from '../errors.js';
-import type { DetectFileOptions } from '../types.js';
-import { RangeSource, type ByteRange } from './byte-source.js';
+import type { Inspection, ReadRequest, SourceStats } from './byte-source.js';
 
-export interface PreparedFileSource {
-  source: RangeSource;
-  size: number;
+interface CachedRange {
+  start: number;
+  end: number;
+  data: Buffer;
 }
 
-interface ValidatedOptions {
-  headBytes: number;
-  tailBytes: number;
-  maxReadBytes: number;
-}
+const EMPTY = Buffer.alloc(0);
 
-function positiveInteger(value: number | undefined, fallback: number, label: string): number {
-  const resolved = value ?? fallback;
-  if (!Number.isSafeInteger(resolved) || resolved <= 0) {
-    throw new FileTypeError('invalid-options', `${label} must be a positive safe integer.`);
+class RangeSource implements SourceStats {
+  public bytesExamined = 0;
+  public readBudgetExceeded = false;
+  private readonly ranges: CachedRange[] = [];
+
+  public constructor(public readonly size: number, private readonly handle: FileHandle, private readonly budget: number) {}
+
+  private firstRange(offset: number): number {
+    let low = 0;
+    let high = this.ranges.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (this.ranges[mid].end <= offset) low = mid + 1;
+      else high = mid;
+    }
+    return low;
   }
-  return resolved;
-}
 
-function validateOptions(options: DetectFileOptions): ValidatedOptions {
-  return {
-    headBytes: positiveInteger(options.headBytes, DEFAULT_HEAD_BYTES, 'headBytes'),
-    tailBytes: positiveInteger(options.tailBytes, DEFAULT_TAIL_BYTES, 'tailBytes'),
-    maxReadBytes: positiveInteger(options.maxReadBytes, DEFAULT_MAX_READ_BYTES, 'maxReadBytes'),
-  };
-}
-
-function isCovered(ranges: readonly ByteRange[], offset: number, length: number): boolean {
-  return ranges.some(range => offset >= range.offset && offset + length <= range.offset + range.data.length);
-}
-
-function findZipDirectory(tail: Buffer): { offset: number; size: number } | null {
-  const minimum = 22;
-  const searchStart = Math.max(0, tail.length - (minimum + 0xffff));
-  for (let index = tail.length - minimum; index >= searchStart; index--) {
-    if (tail.readUInt32LE(index) !== ZIP_END_SIGNATURE) continue;
-    const directorySize = tail.readUInt32LE(index + 12);
-    const directoryOffset = tail.readUInt32LE(index + 16);
-    if (directorySize > MAX_ZIP_DIRECTORY_BYTES) return null;
-    return { offset: directoryOffset, size: directorySize };
+  private async read({ offset, length, partial }: ReadRequest): Promise<Buffer> {
+    let end = offset + length;
+    if (!length || offset < 0 || end > this.size) return EMPTY;
+    const first = this.firstRange(offset);
+    const gaps: { start: number; end: number }[] = [];
+    let cursor = offset;
+    for (let i = first; i < this.ranges.length && this.ranges[i].start < end; i++) {
+      const range = this.ranges[i];
+      if (range.start > cursor) gaps.push({ start: cursor, end: range.start });
+      cursor = range.end;
+    }
+    if (cursor < end) gaps.push({ start: cursor, end });
+    let remaining = this.budget - this.bytesExamined;
+    const needed = gaps.reduce((sum, gap) => sum + gap.end - gap.start, 0);
+    if (needed > remaining) {
+      this.readBudgetExceeded = true;
+      if (!partial) return EMPTY;
+      if (partial === 'suffix') gaps.reverse();
+    }
+    for (const gap of gaps) {
+      const count = Math.min(gap.end - gap.start, remaining);
+      const start = partial === 'suffix' ? gap.end - count : gap.start;
+      if (count) {
+        const data = Buffer.allocUnsafe(count);
+        let filled = 0;
+        while (filled < count) {
+          const read = await this.handle.read(data, filled, count - filled, start + filled);
+          if (!read.bytesRead) throw new FileTypeError('read-failed', 'File ended before the requested range could be read.');
+          filled += read.bytesRead;
+        }
+        this.ranges.splice(this.firstRange(start), 0, { start, end: start + count, data });
+        this.bytesExamined += count;
+        remaining -= count;
+      }
+      if (count < gap.end - gap.start) {
+        if (partial === 'suffix') offset = start;
+        else end = start + count;
+        break;
+      }
+    }
+    if (offset === end) return EMPTY;
+    const chunks: Buffer[] = [];
+    for (let i = this.firstRange(offset); i < this.ranges.length && this.ranges[i].start < end; i++) {
+      const range = this.ranges[i];
+      chunks.push(range.data.subarray(Math.max(offset - range.start, 0), end - range.start));
+    }
+    return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
   }
-  return null;
+
+  public async inspect<T>(inspection: Inspection<T>): Promise<T> {
+    let step = inspection.next();
+    while (!step.done) step = inspection.next(await this.read(step.value));
+    return step.value;
+  }
 }
 
-/**
- * Opens a path and materializes only the bounded ranges needed by detection.
- * The returned source is detached from the file handle, so the handle can be
- * closed before parsing begins.
- */
-export async function prepareFileSource(filePath: string, options: DetectFileOptions = {}): Promise<PreparedFileSource> {
-  if (typeof filePath !== 'string' || filePath.length === 0) {
+export async function inspectFile<T>(filePath: string, budget: number, inspect: (source: RangeSource) => Promise<T>): Promise<T> {
+  if (typeof filePath !== 'string' || !filePath.length) {
     throw new FileTypeError('invalid-input', 'filePath must be a non-empty string.');
   }
-  const validated = validateOptions(options);
-  let handle: FileHandle;
   try {
-    handle = await fs.open(filePath, 'r');
+    const handle = await fs.open(filePath, 'r');
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || !Number.isSafeInteger(stat.size)) {
+        throw new FileTypeError('read-failed', `Path must be a regular file of supported size: ${filePath}`);
+      }
+      return await inspect(new RangeSource(stat.size, handle, budget));
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
+    if (error instanceof FileTypeError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
-    throw new FileTypeError(
-      code === 'EACCES' || code === 'EPERM' ? 'permission-denied' : 'read-failed',
-      `Could not open file: ${filePath}`,
-      { cause: error },
-    );
-  }
-
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
-      throw new FileTypeError('read-failed', `Path is not a regular file: ${filePath}`);
-    }
-    if (!Number.isSafeInteger(stat.size)) {
-      throw new FileTypeError('read-failed', `File size is outside the supported range: ${filePath}`);
-    }
-
-    const ranges: ByteRange[] = [];
-    let bytesRead = 0;
-    let readBudgetExceeded = false;
-
-    const load = async (offset: number, requestedLength: number): Promise<Buffer> => {
-      if (requestedLength <= 0 || offset >= stat.size || isCovered(ranges, offset, requestedLength)) {
-        return Buffer.alloc(0);
-      }
-      const length = Math.min(requestedLength, stat.size - offset);
-      if (length <= 0) return Buffer.alloc(0);
-      const remaining = validated.maxReadBytes - bytesRead;
-      if (remaining <= 0 || length > remaining) {
-        readBudgetExceeded = true;
-        return Buffer.alloc(0);
-      }
-      const buffer = Buffer.allocUnsafe(length);
-      try {
-        const result = await handle.read(buffer, 0, length, offset);
-        const actual = buffer.subarray(0, result.bytesRead);
-        ranges.push({ offset, data: actual });
-        bytesRead += actual.length;
-        return actual;
-      } catch (error) {
-        throw new FileTypeError('read-failed', `Could not read file: ${filePath}`, { cause: error });
-      }
-    };
-
-    const headLength = Math.min(validated.headBytes, stat.size);
-    await load(0, headLength);
-
-    const tailOffset = Math.max(0, stat.size - validated.tailBytes);
-    const tailLength = stat.size - tailOffset;
-    await load(tailOffset, tailLength);
-
-    const tail = new RangeSource(stat.size, ranges).read(tailOffset, tailLength);
-    const directory = tail.length > 0 ? findZipDirectory(tail) : null;
-    if (directory && directory.offset + directory.size <= stat.size && directory.size > 0) {
-      await load(directory.offset, directory.size);
-    }
-
-    return {
-      source: new RangeSource(stat.size, ranges, readBudgetExceeded),
-      size: stat.size,
-    };
-  } finally {
-    await handle.close();
+    throw new FileTypeError(code === 'EPERM' || code === 'EACCES' ? 'permission-denied' : 'read-failed',
+      `Could not read file: ${filePath}`, { cause: error });
   }
 }

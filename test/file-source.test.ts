@@ -37,7 +37,8 @@ describe('bounded file source', () => {
     try {
       await fs.writeFile(filePath, Buffer.alloc(4096, 0x41));
       const result = await detectFile(filePath, { maxReadBytes: 8 });
-      assert.equal(result.type, 'unknown');
+      assert.equal(result.type, 'text');
+      assert.equal(result.bytesExamined, 8);
       assert.ok(result.diagnostics.some(item => item.code === 'read-budget-exceeded'));
     } finally {
       await fs.rm(directory, { recursive: true, force: true });

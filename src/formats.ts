@@ -131,6 +131,11 @@ export const FORMAT_DEFINITIONS: Record<FileTypeId, FormatDefinition> = {
   zstd: binary('Zstandard archive', 'Zstandard compressed data', 'application/zstd', ['zst'], 'archive'),
 };
 
+for (const definition of Object.values(FORMAT_DEFINITIONS)) {
+  Object.freeze(definition.extensions);
+  Object.freeze(definition);
+}
+
 export const EXTENSION_TO_TYPE: Readonly<Record<string, FileTypeId>> = Object.freeze(
   Object.fromEntries(
     Object.entries(FORMAT_DEFINITIONS).flatMap(([type, definition]) =>
@@ -143,6 +148,7 @@ export function getFormatByExtension(extension: string): FormatLookup | null {
   if (typeof extension !== 'string') return null;
   const normalized = extension.trim().replace(/^\./, '').toLowerCase();
   if (!normalized) return null;
+  if (!Object.hasOwn(EXTENSION_TO_TYPE, normalized)) return null;
   const type = EXTENSION_TO_TYPE[normalized];
-  return type ? { type, definition: FORMAT_DEFINITIONS[type] } : null;
+  return { type, definition: { ...FORMAT_DEFINITIONS[type] } };
 }

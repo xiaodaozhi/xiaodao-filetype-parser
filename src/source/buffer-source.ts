@@ -1,22 +1,22 @@
-import type { ByteSource } from './byte-source.js';
+import type { Inspection, SourceStats } from './byte-source.js';
 
-export class BufferSource implements ByteSource {
-  public readonly size: number;
-  public readonly bytesExamined: number;
+export class BufferSource implements SourceStats {
   public readonly readBudgetExceeded = false;
-  private readonly buffer: Buffer;
+  public constructor(private readonly buffer: Buffer) {}
 
-  public constructor(input: Buffer) {
-    this.buffer = input;
-    this.size = input.length;
-    this.bytesExamined = input.length;
-  }
+  public get size(): number { return this.buffer.length; }
+  public get bytesExamined(): number { return this.size; }
 
-  public read(offset: number, length: number): Buffer {
-    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0) {
-      return Buffer.alloc(0);
+  public inspect<T>(inspection: Inspection<T>): T {
+    let step = inspection.next();
+    while (!step.done) {
+      const { offset, length } = step.value;
+      const end = offset + length;
+      const bytes = offset >= 0 && end <= this.size
+        ? this.buffer.subarray(offset, end)
+        : Buffer.alloc(0);
+      step = inspection.next(bytes);
     }
-    if (offset > this.size || offset + length > this.size) return Buffer.alloc(0);
-    return this.buffer.subarray(offset, offset + length);
+    return step.value;
   }
 }

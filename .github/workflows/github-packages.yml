@@ -68,8 +68,15 @@ jobs:
         run: |
           npm pack --pack-destination "$RUNNER_TEMP/release-assets" --json > "$RUNNER_TEMP/github-package.json"
           node --input-type=module <<'NODE'
-          import { appendFileSync, readFileSync } from 'node:fs';
-          const [packed] = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/github-package.json`, 'utf8'));
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          const file = `${process.env.RUNNER_TEMP}/github-package.json`;
+          const name = JSON.parse(readFileSync('package.json', 'utf8')).name;
+          const report = JSON.parse(readFileSync(file, 'utf8'));
+          const packed = Array.isArray(report) ? report[0] : report[name] ?? report;
+          if (packed.name !== name || !packed.version || !packed.filename || !packed.integrity) {
+            throw new Error('npm pack returned incomplete package metadata.');
+          }
+          writeFileSync(file, JSON.stringify(packed));
           appendFileSync(process.env.GITHUB_OUTPUT, `prerelease=${packed.version.split('+')[0].includes('-')}\n`);
           NODE
 
@@ -81,13 +88,13 @@ jobs:
           import { readFileSync } from 'node:fs';
           import { spawnSync } from 'node:child_process';
           const registry = 'https://npm.pkg.github.com/';
-          const [packed] = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/github-package.json`, 'utf8'));
+          const packed = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/github-package.json`, 'utf8'));
           const spec = `${packed.name}@${packed.version}`;
           const result = spawnSync('npm', ['view', spec, '--json', `--registry=${registry}`], { encoding: 'utf8' });
           if (result.error) throw result.error;
           if (result.status === 0) {
             const report = JSON.parse(result.stdout);
-            const existing = Array.isArray(report) ? report[0] : report;
+            const existing = Array.isArray(report) ? report[0] : report[spec] ?? report[packed.name] ?? report;
             if (existing.dist?.integrity !== packed.integrity) {
               throw new Error(`${spec} already exists with different package contents.`);
             }

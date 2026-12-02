@@ -43,7 +43,7 @@ const byExtension = getFormatByExtension('.DOCX');
 ```mermaid
 flowchart TD
   API[公开 API：detect / detectFile / FileTypeParser] --> PARSER[Parser 编排层]
-  PARSER --> SOURCE[ByteSource 抽象]
+  PARSER --> SOURCE[按需读取请求]
   SOURCE --> BUFFER[BufferSource]
   SOURCE --> RANGE[文件窗口对应的 RangeSource]
   PARSER --> REGISTRY[检测器注册层]
@@ -59,7 +59,7 @@ flowchart TD
 
 Parser 层负责规范化输入、合并选项、创建 source、调用检测器注册层，并把选中的 candidate 与 `FORMAT_DEFINITIONS` 合并。检测器返回 candidate，而不是直接构造公开结果，因此可以集中维护结果结构、格式元数据和诊断信息。
 
-`ByteSource` 暴露源文件大小、已覆盖的字节数、读取预算状态以及按偏移读取的能力。`BufferSource` 表示已经完整载入的 Buffer。`RangeSource` 表示文件的头部、尾部和 ZIP 目录等不连续范围。这样检测规则可以按偏移读取字节，而不需要持有文件句柄，也不能越过预先准备的窗口。
+检测器按需请求字节区间。`BufferSource` 同步提供调用方输入的视图，`RangeSource` 通过文件定位读取和区间缓存完成相同的请求。
 
 ## Candidate 与结果模型
 
@@ -83,7 +83,7 @@ Parser 将 candidate 与格式定义合并，返回：
 
 ## 安全与资源边界
 
-库不会执行被识别的文件，不调用 shell，不加载原生代码，也不解压归档成员。文件识别使用可配置的正整数限制。默认文件窗口为头部 64 KiB、尾部 128 KiB 和总读取预算 2 MiB。ZIP 中央目录最多检查 2 MiB；OLE 细化需要完整 source，当有界 source 无法提供完整内容时会跳过。
+识别过程只读取内容和元数据。默认头部采样上限为 64 KiB，ZIP 尾部搜索窗口上限为 128 KiB，文件总读取预算为 2 MiB。ZIP 中央目录和 CFB 目录数据的检查上限各为 2 MiB。
 
 这些限制适合不可信上传路径，但不代表文件可以安全打开或渲染。调用方仍需自行负责存储策略、恶意文件扫描、解压限制和内容校验。
 

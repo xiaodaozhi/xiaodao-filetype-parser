@@ -56,9 +56,9 @@ const result = detect(Buffer.from('const answer = 42;\n'), {
   fileName: 'answer.js',
 });
 
-console.log(result.type);       // 'text'
+console.log(result.type);       // 'javascript'
 console.log(result.authoritative); // false
-console.log(result.signals);     // explains the text and filename signals
+console.log(result.signals);     // includes the filename-js hint
 ```
 
 ## Result
@@ -99,7 +99,7 @@ Parsing does not throw for unknown file content. It throws `FileTypeError` for i
 
 ## Bounded file reads
 
-`detectFile()` reads a bounded head and tail window instead of loading a large file into memory. ZIP central-directory ranges are loaded when they can be located safely within the read budget.
+`detectFile()` starts with up to 512 bytes. It requests a larger head sample, a footer, or ZIP/OLE metadata only when a rule needs it. `maxReadBytes` caps total file I/O, including metadata, and overlapping ranges are reused.
 
 ```typescript
 const result = await detectFile('large-upload.bin', {
@@ -113,7 +113,7 @@ console.log(result.bytesExamined);
 console.log(result.diagnostics);
 ```
 
-If an outer type can be identified but a container cannot be fully refined, the result keeps the outer type and reports `container-refinement-skipped`.
+If an outer type is recognized but its directory cannot be verified, the result retains the outer type and reports `container-refinement-skipped`. A ZIP directory with unknown contents has `complete: false` and `entryCount: null`. A verified empty ZIP has `entryCount: 0`.
 
 ## Supported formats
 
@@ -140,8 +140,8 @@ The implementation is organized around a common byte-source abstraction. Buffer 
 Create a Git tag whose version matches `package.json`, then push the tag:
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 The publish workflow checks the tag version, installs from the lockfile, runs `npm run check`, verifies the package contents, and publishes to npm through GitHub OIDC and npm Trusted Publishing without a long-lived npm token.
@@ -166,7 +166,7 @@ The separate **GitHub Packages and Release** workflow also runs on version tags.
 To publish an existing tag to GitHub Packages and create its Release without republishing to npmjs.org, run this workflow from `main` with the `tag` input:
 
 ```bash
-gh workflow run github-packages.yml --ref main -f tag=v0.1.1
+gh workflow run github-packages.yml --ref main -f tag=v0.1.2
 ```
 
 Rerunning verifies the integrity of an existing GitHub Packages version before updating Release assets; it refuses to overwrite a package with different contents. The repository's Actions settings must allow package creation. No additional package token is required in repository secrets.

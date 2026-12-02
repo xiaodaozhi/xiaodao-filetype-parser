@@ -1,10 +1,8 @@
-import type { ByteSource } from '../source/byte-source.js';
 import type {
   ContainerInfo,
   DetectionDiagnostic,
   DetectionSignal,
   DetectionSourceKind,
-  DetectOptions,
   FileTypeId,
 } from '../types.js';
 
@@ -18,13 +16,6 @@ export interface Candidate {
   container?: ContainerInfo;
   diagnostics?: readonly DetectionDiagnostic[];
 }
-
-export interface DetectionContext {
-  source: ByteSource;
-  options: DetectOptions;
-}
-
-export type Detector = (context: DetectionContext) => Candidate | null;
 
 export function makeCandidate(
   type: FileTypeId,
@@ -51,19 +42,9 @@ export function hasBytes(data: Buffer, offset: number, expected: readonly number
 }
 
 export function hasAscii(data: Buffer, offset: number, text: string): boolean {
-  return hasBytes(data, offset, [...Buffer.from(text, 'ascii')]);
-}
-
-export function readHead(source: ByteSource, maximum = 64 * 1024): Buffer {
-  return source.read(0, Math.min(source.size, maximum));
-}
-
-export function hasTextualContent(data: Buffer): boolean {
-  if (data.length === 0) return false;
-  let control = 0;
-  for (const byte of data) {
-    if (byte === 0) return false;
-    if (byte < 0x09 || (byte > 0x0d && byte < 0x20) || byte === 0x7f) control++;
+  if (offset < 0 || offset + text.length > data.length) return false;
+  for (let index = 0; index < text.length; index++) {
+    if (data[offset + index] !== text.charCodeAt(index)) return false;
   }
-  return control * 100 <= data.length;
+  return true;
 }

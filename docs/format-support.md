@@ -20,7 +20,7 @@ interface FormatDefinition {
 
 The definition is the single metadata source used to build `DetectionResult` and the extension lookup table. Binary definitions use `encoding: 'binary'` and `isText: false`; text definitions declare their default text encoding and `isText: true`.
 
-`EXTENSION_TO_TYPE` is derived from the definitions at module load time. Extensions are stored without a leading dot and in lowercase. `getFormatByExtension` trims whitespace, removes one leading dot, lowercases the value, and returns the matching type and definition. It returns `null` for an empty or unknown extension.
+`EXTENSION_TO_TYPE` is derived from the definitions at module load time. Extensions are stored without a leading dot and in lowercase. `getFormatByExtension` trims whitespace, removes one leading dot, lowercases the value, and returns the matching type and definition. It returns `null` for an empty or unknown extension. Each lookup returns its own definition object. The extension list is read-only and frozen.
 
 ```ts
 getFormatByExtension('.DOCX')?.type; // 'docx'

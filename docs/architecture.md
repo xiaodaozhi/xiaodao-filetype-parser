@@ -43,7 +43,7 @@ const byExtension = getFormatByExtension('.DOCX');
 ```mermaid
 flowchart TD
   API[Public API: detect / detectFile / FileTypeParser] --> PARSER[Parser orchestration]
-  PARSER --> SOURCE[ByteSource abstraction]
+  PARSER --> SOURCE[Inspection requests]
   SOURCE --> BUFFER[BufferSource]
   SOURCE --> RANGE[RangeSource from file windows]
   PARSER --> REGISTRY[Detector registry]
@@ -59,7 +59,7 @@ flowchart TD
 
 The parser layer normalizes input, merges options, creates a source, invokes the registry, and joins the selected candidate with `FORMAT_DEFINITIONS`. Detectors return candidates rather than public results. This keeps recognition rules small and lets the parser apply the stable result shape, metadata, and diagnostics consistently.
 
-`ByteSource` exposes the source size, the number of covered bytes, a read-budget flag, and exact range reads. `BufferSource` represents an already materialized buffer. `RangeSource` represents disjoint head, tail, and ZIP-directory ranges from a file. The detector can therefore request bytes by offset without receiving a file handle or reading outside the prepared windows.
+Detectors yield requests for byte ranges. `BufferSource` supplies synchronous views over the caller’s bytes. `RangeSource` serves the same requests with positional file reads and a cache of previously read ranges.
 
 ## Candidate and result model
 
@@ -83,7 +83,7 @@ The registry is deliberately small: it tries the signature detector first, refin
 
 ## Safety and resource boundaries
 
-The library never executes the detected file, invokes a shell, loads native code, or decompresses archive members. File detection uses configurable positive integer limits. The default file windows are a 64 KiB head, a 128 KiB tail, and a 2 MiB total read budget. ZIP central-directory inspection is capped at 2 MiB; OLE refinement requires a complete source and is skipped when the bounded source cannot provide it.
+Detection reads metadata without executing files or decompressing archive members. The default head sample limit is 64 KiB, the ZIP tail window limit is 128 KiB, and the overall file I/O limit is 2 MiB. ZIP and CFB directory inspection each have a 2 MiB metadata bound for directory data.
 
 The limits make detection suitable for untrusted upload paths, but they do not make a file safe to open or render. Consumers must still apply their own storage, malware scanning, decompression, and content validation policies.
 

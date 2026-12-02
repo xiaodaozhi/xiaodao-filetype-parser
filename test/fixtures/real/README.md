@@ -16,4 +16,8 @@ These files are small, self-contained fixtures used by the integration tests. Th
 - ODT, ODS, and ODP fixtures are stored OpenDocument ZIP packages with their standard `mimetype` entries; the Parquet fixture contains matching `PAR1` header and footer markers.
 - BMP, CUR, FLAC, ICO, MIDI, MP3, MP4, TIFF, WebM, and WebP fixtures exercise the corresponding common media and image signatures.
 
+The custom-root EPUB uses a stored MIME marker and a container descriptor that points to `Book/content.opf`. Its package document, navigation document, and chapter use ZIP deflate compression.
+
+The CFB fixture was written with the SheetJS cfb writer. It contains a root Notes stream with the words “Book Club” and a Workbook stream inside an Attachments storage. Its outer type is generic OLE.
+
 The tests pass an unrelated filename to the buffer API so the expected results come from file contents and container structure.

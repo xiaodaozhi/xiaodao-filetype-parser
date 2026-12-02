@@ -1,5 +1,8 @@
-import { makeCandidate, hasAscii, hasBytes, readHead, type Candidate, type Detector } from './detector.js';
+import { makeCandidate, hasAscii, hasBytes, type Candidate } from './detector.js';
+import type { Inspection } from '../source/byte-source.js';
 
+const WEBM = Buffer.from('webm');
+const DEBIAN_BINARY = Buffer.from('debian-binary');
 const CFB_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] as const;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
@@ -20,16 +23,7 @@ function detectRiff(data: Buffer): Candidate | null {
   return makeCandidate('riff', 0.92, true, 'signature', 'riff', 'RIFF container');
 }
 
-function detectIso(data: Buffer, sourceSize: number): Candidate | null {
-  if (sourceSize < 32774) return null;
-  const descriptor = data.length >= 32774 && hasAscii(data, 32769, 'CD001');
-  return descriptor
-    ? makeCandidate('iso', 0.99, true, 'signature', 'iso9660-primary-volume-descriptor', 'ISO 9660 primary volume descriptor', 32769)
-    : null;
-}
-
-export const signatureDetector: Detector = ({ source }) => {
-  const data = readHead(source);
+export function* signatureDetector(data: Buffer, size: number, headLimit: number): Inspection<Candidate | null> {
   if (data.length === 0) return null;
 
   if (hasBytes(data, 0, PNG_SIGNATURE)) return makeCandidate('png', 0.99, true, 'signature', 'png-signature', 'PNG signature');
@@ -37,11 +31,19 @@ export const signatureDetector: Detector = ({ source }) => {
   if (hasAscii(data, 0, 'GIF87a') || hasAscii(data, 0, 'GIF89a')) return makeCandidate('gif', 0.99, true, 'signature', 'gif-signature', 'GIF header');
   if (hasAscii(data, 0, 'RIFF')) return detectRiff(data);
   if (hasBytes(data, 0, [0x1a, 0x45, 0xdf, 0xa3])) {
-    return data.includes(Buffer.from('webm', 'ascii'))
+    if (data.length < headLimit) data = yield { offset: 0, length: headLimit, partial: 'prefix' };
+    return data.includes(WEBM)
       ? makeCandidate('webm', 0.96, true, 'signature', 'webm-ebml', 'EBML container with WebM marker')
       : makeCandidate('mkv', 0.9, true, 'signature', 'matroska-ebml', 'EBML container');
   }
-  if (hasAscii(data, 0, 'BM')) return makeCandidate('bmp', 0.98, true, 'signature', 'bmp-signature', 'BMP header');
+  if (hasAscii(data, 0, 'BM') && data.length >= 26) {
+    const declared = data.readUInt32LE(2);
+    const pixels = data.readUInt32LE(10);
+    const dib = data.readUInt32LE(14);
+    if ([12, 16, 40, 52, 56, 64, 108, 124].includes(dib) && pixels >= 14 + dib && pixels < declared && declared <= size) {
+      return makeCandidate('bmp', 0.98, true, 'signature', 'bmp-signature', 'BMP file and DIB headers');
+    }
+  }
   if (hasAscii(data, 0, 'II*\0') || hasAscii(data, 0, 'MM\0*')) return makeCandidate('tiff', 0.99, true, 'signature', 'tiff-signature', 'TIFF byte-order marker and version');
   if (hasBytes(data, 0, [0, 0, 1, 0])) return makeCandidate('ico', 0.98, true, 'signature', 'ico-signature', 'ICO header');
   if (hasBytes(data, 0, [0, 0, 2, 0])) return makeCandidate('cur', 0.98, true, 'signature', 'cur-signature', 'CUR header');
@@ -76,8 +78,8 @@ export const signatureDetector: Detector = ({ source }) => {
   if (hasAscii(data, 0, '8BPS')) return makeCandidate('psd', 0.98, true, 'signature', 'psd-signature', 'Photoshop document header');
   if (hasAscii(data, 0, 'SQLite format 3\0')) return makeCandidate('sqlite', 0.99, true, 'signature', 'sqlite-signature', 'SQLite 3 database header');
   if (hasAscii(data, 0, 'PAR1')) {
-    const footerOffset = source.size - 4;
-    const hasFooter = footerOffset >= 4 && hasAscii(source.read(footerOffset, 4), 0, 'PAR1');
+    const footerOffset = size - 4;
+    const hasFooter = footerOffset >= 4 && hasAscii((yield { offset: footerOffset, length: 4 }), 0, 'PAR1');
     return hasFooter
       ? makeCandidate('parquet', 0.99, true, 'signature', 'parquet-header-footer', 'Apache Parquet magic header and footer', footerOffset)
       : makeCandidate('parquet', 0.9, false, 'signature', 'parquet-header', 'Apache Parquet magic header without a readable footer');
@@ -89,8 +91,11 @@ export const signatureDetector: Detector = ({ source }) => {
   if (hasBytes(data, 0, [0x7f, 0x45, 0x4c, 0x46])) return makeCandidate('elf', 0.99, true, 'signature', 'elf-signature', 'ELF header');
   if (hasBytes(data, 0, [0xca, 0xfe, 0xba, 0xbe])) {
     const architectureCount = u32be(data, 4);
-    if (architectureCount !== null && architectureCount > 0 && architectureCount <= 32 && data.length >= 8 + architectureCount * 20) {
-      return makeCandidate('macho', 0.98, true, 'signature', 'macho-fat-signature', 'Mach-O universal binary header');
+    if (architectureCount !== null && architectureCount > 0 && architectureCount <= 32 &&
+        8 + architectureCount * 20 <= headLimit) {
+      const needed = 8 + architectureCount * 20;
+      if (data.length < needed) data = yield { offset: 0, length: needed };
+      if (data.length >= needed) return makeCandidate('macho', 0.98, true, 'signature', 'macho-fat-signature', 'Mach-O universal binary header');
     }
     return makeCandidate('class', 0.99, true, 'signature', 'java-class-signature', 'Java class header');
   }
@@ -103,7 +108,8 @@ export const signatureDetector: Detector = ({ source }) => {
   if (hasAscii(data, 257, 'ustar') && data.length >= 262) return makeCandidate('tar', 0.98, true, 'signature', 'tar-ustar', 'USTAR marker', 257);
   if (hasAscii(data, 0, '070701') || hasAscii(data, 0, '070702')) return makeCandidate('cpio', 0.98, true, 'signature', 'cpio-signature', 'CPIO header');
   if (hasAscii(data, 0, '!<arch>\n')) {
-    return data.includes(Buffer.from('debian-binary', 'ascii'))
+    if (data.length < headLimit) data = yield { offset: 0, length: headLimit, partial: 'prefix' };
+    return data.includes(DEBIAN_BINARY)
       ? makeCandidate('deb', 0.98, true, 'signature', 'deb-ar-signature', 'Debian package ar archive')
       : makeCandidate('ar', 0.98, true, 'signature', 'ar-signature', 'Unix ar archive header');
   }
@@ -115,7 +121,7 @@ export const signatureDetector: Detector = ({ source }) => {
 
   if (hasAscii(data, 0, 'MZ')) {
     const peOffset = u32le(data, 0x3c);
-    if (peOffset !== null && peOffset + 4 <= source.size && hasAscii(source.read(peOffset, 4), 0, 'PE\0\0')) {
+    if (peOffset !== null && peOffset + 4 <= size && hasAscii((yield { offset: peOffset, length: 4 }), 0, 'PE\0\0')) {
       return makeCandidate('pe', 0.99, true, 'signature', 'pe-header', 'MZ header followed by PE signature', peOffset);
     }
     return makeCandidate('pe', 0.75, false, 'signature', 'mz-header', 'MZ executable header without a readable PE header');
@@ -134,11 +140,12 @@ export const signatureDetector: Detector = ({ source }) => {
     return makeCandidate('mp4', 0.95, true, 'signature', 'mp4-ftyp', 'ISO base media container');
   }
 
-  if (source.size >= 512 && hasAscii(source.read(source.size - 512, 4), 0, 'koly')) {
-    return makeCandidate('dmg', 0.95, true, 'signature', 'dmg-koly-footer', 'Apple disk image koly footer', source.size - 512);
+  if (size >= 512 && hasAscii((yield { offset: size - 512, length: 4 }), 0, 'koly')) {
+    return makeCandidate('dmg', 0.95, true, 'signature', 'dmg-koly-footer', 'Apple disk image koly footer', size - 512);
   }
 
-  const iso = detectIso(data, source.size);
-  if (iso) return iso;
+  if (headLimit >= 32774 && hasAscii(yield { offset: 32769, length: 5 }, 0, 'CD001')) {
+    return makeCandidate('iso', 0.99, true, 'signature', 'iso9660-primary-volume-descriptor', 'ISO 9660 primary volume descriptor', 32769);
+  }
   return null;
-};
+}

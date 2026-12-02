@@ -6,7 +6,7 @@ English | [简体中文](zh-CN/detection-pipeline.md)
 
 `detect(buffer, options)` is the in-memory path. The supplied `Buffer` or `Uint8Array` is normalized to a `BufferSource`, so the whole supplied input is available to the detectors and `bytesExamined` equals its length.
 
-`detectFile(filePath, options)` is the bounded file path. It opens a regular file, records its size, loads the configured windows, closes the handle, and then runs the same detector pipeline against a detached `RangeSource`.
+`detectFile(filePath, options)` opens a regular file, runs the detection pipeline with a bounded range cache, and closes the handle before returning.
 
 Options are merged in this order:
 
@@ -18,8 +18,8 @@ The defaults are:
 
 | Option | Default | Purpose |
 | --- | ---: | --- |
-| `headBytes` | 64 KiB | Initial range from offset zero. |
-| `tailBytes` | 128 KiB | Final range for footers and ZIP directory discovery. |
+| `headBytes` | 64 KiB | Maximum head sample. Common signatures need only the initial probe of up to 512 bytes. |
+| `tailBytes` | 128 KiB | Limit for locating the ZIP end record and its optional comment. Footer signatures use targeted reads. |
 | `maxReadBytes` | 2 MiB | Total file bytes that may be loaded. |
 | text sniff limit | 64 KiB | Maximum head range considered by text rules. |
 | ZIP directory limit | 2 MiB | Maximum central-directory bytes inspected. |
@@ -28,9 +28,9 @@ The defaults are:
 
 ## Preparing a file source
 
-The file source first loads the head and tail ranges. It then searches the tail for the ZIP end-of-central-directory record. If the record points to a directory within the file and within the configured budget, that directory is loaded as a third range. The file handle is closed before recognition begins.
+A file inspection starts with up to 512 bytes. A ZIP detector checks the final 22 bytes, expands the search for an archive comment when necessary, then requests the declared central directory and any stored package MIME marker.
 
-`RangeSource` never fills gaps implicitly. A read succeeds only when the requested range is fully covered by the prepared ranges. This makes a detector's data dependency visible: if it needs bytes outside the windows, the result is either less specific or carries a diagnostic.
+`RangeSource` reads only the gaps in its cache. It can shorten a prefix or suffix sample to fit the remaining budget. A metadata structure must be available in full to support a structural match.
 
 `bytesExamined` is the size of the union of the covered ranges. Overlapping head, tail, and directory ranges are counted once. It describes available inspection coverage, not the number of system calls and not the number of bytes copied into a detector.
 
@@ -61,11 +61,11 @@ The text detector runs only when no binary signature matches. It checks BOMs, BO
 
 Container refinement reads metadata only:
 
-- ZIP central-directory names identify DOCX, XLSX, PPTX, EPUB, JAR, APK, IPA, VSIX, and OpenDocument packages. A small stored `mimetype` entry can provide the OpenDocument subtype.
-- OLE data is scanned for known stream names such as `WordDocument`, `Workbook`, `PowerPoint Document`, and the Outlook property stream used by MSG. The current OLE refinement needs a complete source and is skipped for an incomplete bounded source.
+- ZIP central-directory names identify DOCX, XLSX, PPTX, EPUB, JAR, APK, IPA, VSIX, and OpenDocument packages. EPUB requires its stored MIME value and container descriptor. OpenDocument subtypes use the stored MIME value.
+- OLE refinement follows FAT and directory sectors and matches the names of streams directly under the root. Nested document streams and ordinary payload text do not identify the enclosing file.
 - RIFF subtypes distinguish WAVE, AVI, and WEBP. An unrecognized RIFF subtype remains the generic `riff` type.
 
-No archive member is decompressed. ZIP refinement reads at most a small stored entry for the OpenDocument `mimetype` value and limits that value to 4096 bytes.
+ZIP refinement can inspect a stored EPUB or OpenDocument MIME marker up to 4096 bytes.
 
 ## Diagnostics and partial data
 
@@ -75,7 +75,7 @@ Diagnostics explain why a result may be incomplete:
 | --- | --- |
 | `empty-input` | The input has zero bytes. |
 | `read-budget-exceeded` | The file budget prevented one or more requested ranges from loading. |
-| `insufficient-data` | The available windows did not cover enough content to identify a non-empty file. |
+| `insufficient-data` | The available bytes were insufficient for identification or only a prefix of a possible JSON document was sampled. |
 | `container-refinement-skipped` | Container metadata was unavailable, incomplete, malformed, or outside a safe limit. |
 
 The public diagnostic union also reserves `truncated-signature` for a signature rule that sees an incomplete structure and `ambiguous-result` for a rule that cannot distinguish compatible interpretations. The current built-in rules generally return no candidate or a lower-confidence candidate for those situations.

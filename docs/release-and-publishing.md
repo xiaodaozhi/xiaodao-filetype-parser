@@ -4,7 +4,7 @@ English | [简体中文](zh-CN/release-and-publishing.md)
 
 ## Version and tag contract
 
-The release version is the `version` field in `package.json`, with the matching resolved version in `package-lock.json`. A release tag must be exactly `v<version>`, for example `v0.1.1` for version `0.1.1`.
+The release version is the `version` field in `package.json`, with the matching resolved version in `package-lock.json`. A release tag must be exactly `v<version>`, for example `v0.1.2` for version `0.1.2`.
 
 `npm run release:check` reads `GITHUB_REF` and fails unless it is `refs/tags/v<package.json version>`. The check runs before publishing so a tag cannot publish a different version from the checked-out manifest.
 
@@ -16,8 +16,8 @@ npm install --package-lock-only
 npm run check
 npm run pack:check
 git add package.json package-lock.json
-git commit -m "release: v0.1.1"
-git tag v0.1.1
+git commit -m "release: v0.1.2"
+git tag -a v0.1.2 -m "Release v0.1.2"
 git push origin main --follow-tags
 ```
 
@@ -33,7 +33,7 @@ npm run check
 npm run pack:check
 ```
 
-The `npm ci` step proves that the lockfile and package manifest can install from a clean checkout. `npm run check` compiles the TypeScript source and runs the Node test suite. `npm run pack:check` runs `npm pack --dry-run`, checks package metadata, and enforces the package allowlist.
+`npm ci` installs the locked dependency tree. `npm run check` compiles TypeScript and runs the Node tests. `npm run pack:check` builds a tarball, validates its metadata and file list, installs it offline in a temporary project, and compiles and runs a strict TypeScript consumer with no ambient Node types.
 
 ## npm Trusted Publishing
 
@@ -94,7 +94,7 @@ Before pushing a release tag:
 
 1. Confirm `package.json` and `package-lock.json` have the intended version.
 2. Run `npm ci` in a clean checkout, then run `npm run check` and `npm run pack:check`.
-3. Inspect the dry-run archive and confirm both README files use the `zh-CN` filename.
+3. Inspect the package contents and confirm both README files use the `zh-CN` filename.
 4. Confirm the npm Trusted Publisher points to the repository and `publish.yml`.
 5. Confirm the repository can write packages for the GitHub Packages workflow.
 6. Push `v<version>` and inspect both Actions workflows.

@@ -56,9 +56,9 @@ const result = detect(Buffer.from('const answer = 42;\n'), {
   fileName: 'answer.js',
 });
 
-console.log(result.type);          // 'text'
+console.log(result.type);          // 'javascript'
 console.log(result.authoritative); // false
-console.log(result.signals);       // 解释文本和文件名识别依据
+console.log(result.signals);       // 返回 filename-js 提示
 ```
 
 ## 识别结果
@@ -99,7 +99,7 @@ if (result.type === 'unknown') {
 
 ## 有界文件读取
 
-`detectFile()` 默认只读取文件头部、尾部和安全定位到的 ZIP 中央目录，不会把大型文件完整加载到内存：
+`detectFile()` 首次最多读取 512 字节。识别规则需要更多证据时，才会追加读取头部、特定文件尾标记或 ZIP/OLE 元数据。`maxReadBytes` 限制总读取量，重叠区间只读取一次。
 
 ```typescript
 const result = await detectFile('large-upload.bin', {
@@ -113,7 +113,7 @@ console.log(result.bytesExamined);
 console.log(result.diagnostics);
 ```
 
-如果能够确认外层类型，但无法在读取预算内完成容器细分，结果会保留外层类型，并在 `diagnostics` 中返回 `container-refinement-skipped`。
+如果能够确认外层类型，但无法验证目录，结果保留外层类型并返回 `container-refinement-skipped`。ZIP 目录未验证时返回 `complete: false` 和 `entryCount: null`，只有验证为空的目录才返回 `entryCount: 0`。
 
 ## 支持格式
 
@@ -140,8 +140,8 @@ npm run pack:check
 发布时应创建与 `package.json` 版本一致的 Git 标签并推送到远程仓库：
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 发布工作流会先校验标签版本，从 lockfile 安装依赖，执行 `npm run check`，检查 npm 包内容，并通过 GitHub OIDC 和 npm Trusted Publishing 发布到 npm，不保存长期 npm token。
@@ -166,7 +166,7 @@ git push origin v0.1.1
 如需为已有标签补发 GitHub Packages 并创建 Release，可从 `main` 手动运行工作流并传入 `tag`，无需重新发布到 npmjs.org：
 
 ```bash
-gh workflow run github-packages.yml --ref main -f tag=v0.1.1
+gh workflow run github-packages.yml --ref main -f tag=v0.1.2
 ```
 
 重复运行时会先校验 GitHub Packages 已有版本的完整性，再更新 Release 附件；若同版本的包内容不同则拒绝发布。仓库的 Actions 设置需要允许创建包，无需在仓库 secrets 中另外保存包发布 token。
