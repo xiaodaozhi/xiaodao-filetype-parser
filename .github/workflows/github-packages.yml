@@ -125,7 +125,7 @@ jobs:
           import { tmpdir } from 'node:os';
           import path from 'node:path';
           import { spawnSync } from 'node:child_process';
-          const [packed] = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/github-package.json`, 'utf8'));
+          const packed = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/github-package.json`, 'utf8'));
           const spec = `${packed.name}@${packed.version}`;
           const directory = mkdtempSync(path.join(tmpdir(), 'filetype-consumer-'));
           writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
